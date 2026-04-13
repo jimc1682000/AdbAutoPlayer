@@ -1,5 +1,7 @@
-# AdbAutoPlayer
-[![codecov](https://codecov.io/github/AdbAutoPlayer/AdbAutoPlayer/branch/main/graph/badge.svg?token=0VCZKXZO9P)](https://codecov.io/github/AdbAutoPlayer/AdbAutoPlayer)  
+# AdbAutoPlayer (Fork)
+[![codecov](https://codecov.io/github/AdbAutoPlayer/AdbAutoPlayer/branch/main/graph/badge.svg?token=0VCZKXZO9P)](https://app.codecov.io/github/AdbAutoPlayer/AdbAutoPlayer)  
+
+This is a fork of [AdbAutoPlayer/AdbAutoPlayer](https://github.com/AdbAutoPlayer/AdbAutoPlayer). Changes made here will be submitted as pull requests back to the original repository.
 
 ## [Click Here to Access the Full Documentation and Usage Details](https://AdbAutoPlayer.github.io/AdbAutoPlayer/)
 ![gui.png](docs/src/images/app/app.png)
