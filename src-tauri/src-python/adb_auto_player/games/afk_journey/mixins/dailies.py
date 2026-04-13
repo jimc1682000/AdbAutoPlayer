@@ -16,7 +16,9 @@ from adb_auto_player.models.geometry import Point
 from adb_auto_player.models.image_manipulation import CropRegions
 
 from .duras_trials import DurasTrialsMixin
+from .guild_supremacy import GuildSupremacyMixin
 from .legend_trial import SeasonLegendTrial
+from .homestead_helper import HomesteadHelperMixin
 
 # from adb_auto_player.games.afk_journey.mixins import (
 #     AFKStagesMixin,
@@ -48,12 +50,15 @@ class DailiesMixin(AFKJourneyBase):
         self.single_pull()
         DreamRealmMixin().run_dream_realm(daily=True)
         ArenaMixin().run_arena() if do_arena else logging.info("Arena battle disabled.")
-        self.claim_hamburger()
         if self.settings.dailies.raise_affinity:
             self.raise_hero_affinity()
         else:
             logging.info("Affinity farming disabled.")
         self.swap_essences()
+        if self.settings.dailies.guild_supremacy:
+            GuildSupremacyMixin().run_guild_supremacy()  # type: ignore[abstract]
+        else:
+            logging.info("Guild Supremacy disabled.")
         if self.settings.dailies.duras_trials:
             DurasTrialsMixin().push_duras_trials()
         else:
@@ -61,6 +66,11 @@ class DailiesMixin(AFKJourneyBase):
         if self.settings.legend_trials.towers:
             SeasonLegendTrial().push_legend_trials()
         AFKStagesMixin().push_afk_stages(season=True)
+        if self.settings.dailies.homestead:
+            HomesteadHelperMixin().run_homestead_orders()  # type: ignore[abstract]
+        else:
+            logging.info("Homestead Orders Helper disabled.")
+        self.claim_hamburger()
 
     ############################# Daily Rewards ##############################
 
@@ -430,7 +440,7 @@ class DailiesMixin(AFKJourneyBase):
                 timeout_message="No mail.",
             )
             self.tap(read_all)
-            sleep(1)
+            sleep(self.FAST_TIMEOUT)
             self.tap(Point(540, 1620))  # Close confirmation
             sleep(1)
         except GameTimeoutError as fail:
