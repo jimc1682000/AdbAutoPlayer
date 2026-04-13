@@ -48,7 +48,17 @@ class HomesteadHelperMixin(AFKJourneyBase):
     # Timeouts.
     REQUESTS_PAGE_TIMEOUT = 10.0
     CRAFTING_PAGE_TIMEOUT = 15.0
+    # Character must physically walk to the processing building before the
+    # crafting UI opens, so this needs a longer timeout than the workshop.
+    PROCESSING_BUILDING_TIMEOUT = 30.0
     CRAFTING_ANIMATION_WAIT = 7
+
+    # Loop control.
+    MAX_CRAFTING_FAILURES = 2
+    # Two "> arrows" on the insufficient-resources popup means raw materials
+    # are missing (harvest path); one arrow means only processed materials
+    # are missing (processing building path).
+    MIN_ARROWS_FOR_HARVEST = 2
 
     # Requests page controls.
     QUICK_SELECT_POINT = Point(540, 1620)
@@ -81,72 +91,7 @@ class HomesteadHelperMixin(AFKJourneyBase):
             logging.error("Failed to enter Requests page.")
             return
 
-        crafted_total = 0
-        harvest_used = False
-        processing_used = False
-        crafting_failures = 0
-
-        while True:
-            if crafting_failures >= 2:
-                logging.warning("Crafting failed twice in a row; stopping.")
-                break
-
-            if not self._has_homestead_request():
-                logging.info("No active request; re-entering Requests page...")
-                self.navigate_to_homestead()
-                if not self._enter_requests_page() or not self._has_homestead_request():
-                    logging.info("No more requests.")
-                    break
-
-            self.tap(self.QUICK_SELECT_POINT)
-            sleep(2)
-
-            if not self.game_find_template_match(
-                template=self.INSUFFICIENT_RESOURCES_TEMPLATE,
-            ):
-                # Resources sufficient — tap "Delivered" (same position) + dismiss popup.
-                logging.info("Resources sufficient; tapping Delivered...")
-                self._deliver_order()
-                crafting_failures = 0
-                # Still on Requests page; loop back to find next Quick Select.
-                continue
-
-            navigate_arrow = self.game_find_template_match(
-                template=self.NAVIGATE_TO_CRAFTING_TEMPLATE,
-            )
-            if navigate_arrow is None:
-                logging.info(
-                    "Insufficient resources with no crafting option; stopping."
-                )
-                break
-
-            # Insufficient resources — go to workshop and craft.
-            logging.info("Insufficient resources; navigating to workshop...")
-            crafted, action = self._enter_workshop_and_craft(
-                navigate_arrow=navigate_arrow,
-                harvest_used=harvest_used,
-                processing_used=processing_used,
-            )
-            if action == "harvest":
-                harvest_used = True
-            elif action == "processing":
-                processing_used = True
-            if action is not None:
-                # After harvest/processing we're on homestead main screen.
-                if not self._enter_requests_page():
-                    logging.error("Failed to re-enter Requests page.")
-                    break
-                continue
-            if crafted == 0:
-                crafting_failures += 1
-            else:
-                crafting_failures = 0
-            crafted_total += crafted
-            # Re-enter Requests page from scratch.
-            self.navigate_to_homestead()
-            if not self._enter_requests_page():
-                logging.error("Failed to re-enter Requests page.")
-                break
+        crafted_total = self._run_orders_loop()
 
         # Collect daily star rewards before leaving.
         self.navigate_to_homestead()
@@ -155,6 +100,111 @@ class HomesteadHelperMixin(AFKJourneyBase):
 
         self._return_to_homestead()
         logging.info("Total items crafted: %d", crafted_total)
+
+    def _run_orders_loop(self) -> int:
+        """Run the main homestead orders crafting loop.
+
+        Returns:
+            Total number of items crafted.
+        """
+        crafted_total = 0
+        harvest_used = False
+        processing_used = False
+        crafting_failures = 0
+
+        while crafting_failures < self.MAX_CRAFTING_FAILURES:
+            if not self._ensure_has_request():
+                logging.info("No more requests.")
+                break
+
+            self.tap(self.QUICK_SELECT_POINT)
+            sleep(2)
+
+            crafted, action, should_stop = self._process_single_order(
+                harvest_used=harvest_used,
+                processing_used=processing_used,
+            )
+            if should_stop:
+                break
+
+            if action == "delivered":
+                crafting_failures = 0
+                # Reset per-order flag; different orders may need different
+                # processing buildings (kitchen / forge / alchemy workshop).
+                # harvest_used stays True — harvest all is once per run.
+                processing_used = False
+                continue
+
+            if action == "harvest":
+                harvest_used = True
+            elif action == "processing":
+                processing_used = True
+
+            if action is not None:
+                # Already on homestead main screen after harvest/processing.
+                if not self._enter_requests_page():
+                    logging.error("Failed to re-enter Requests page.")
+                    break
+                continue
+
+            # Regular crafting completed (or failed with crafted == 0).
+            crafting_failures = 0 if crafted > 0 else crafting_failures + 1
+            crafted_total += crafted
+            self.navigate_to_homestead()
+            if not self._enter_requests_page():
+                logging.error("Failed to re-enter Requests page.")
+                break
+
+        if crafting_failures >= self.MAX_CRAFTING_FAILURES:
+            logging.warning("Crafting failed twice in a row; stopping.")
+        return crafted_total
+
+    def _ensure_has_request(self) -> bool:
+        """Ensure we're on the Requests page with an active request."""
+        if self._has_homestead_request():
+            return True
+        logging.info("No active request; re-entering Requests page...")
+        self.navigate_to_homestead()
+        if not self._enter_requests_page():
+            return False
+        return self._has_homestead_request()
+
+    def _process_single_order(
+        self,
+        *,
+        harvest_used: bool,
+        processing_used: bool,
+    ) -> tuple[int, str | None, bool]:
+        """Process a single order after Quick Select has been tapped.
+
+        Returns:
+            (crafted, action, should_stop):
+                action is "delivered", "harvest", "processing", or None.
+                should_stop is True when the outer loop should terminate.
+        """
+        if not self.game_find_template_match(
+            template=self.INSUFFICIENT_RESOURCES_TEMPLATE,
+        ):
+            # Resources sufficient — tap "Delivered" and dismiss popup.
+            logging.info("Resources sufficient; tapping Delivered...")
+            self._deliver_order()
+            return 0, "delivered", False
+
+        navigate_arrow = self.game_find_template_match(
+            template=self.NAVIGATE_TO_CRAFTING_TEMPLATE,
+        )
+        if navigate_arrow is None:
+            logging.info("Insufficient resources with no crafting option; stopping.")
+            return 0, None, True
+
+        # Insufficient resources — go to workshop and craft.
+        logging.info("Insufficient resources; navigating to workshop...")
+        crafted, action = self._enter_workshop_and_craft(
+            navigate_arrow=navigate_arrow,
+            harvest_used=harvest_used,
+            processing_used=processing_used,
+        )
+        return crafted, action, False
 
     ############################## Requests Page ##############################
 
@@ -231,10 +281,15 @@ class HomesteadHelperMixin(AFKJourneyBase):
         sleep(3)
 
         # Tap >>| to maximize production quantity.
-        max_btn = self.game_find_template_match(
-            template=self.PROCESSING_MAX_TEMPLATE,
-        )
-        if max_btn is None:
+        # Wait as long as workshop crafting page does; the navigation animation
+        # can take several seconds before the button becomes tappable.
+        try:
+            max_btn = self.wait_for_template(
+                template=self.PROCESSING_MAX_TEMPLATE,
+                timeout=self.PROCESSING_BUILDING_TIMEOUT,
+                timeout_message="Max count button not found in processing building.",
+            )
+        except GameTimeoutError:
             logging.warning("Max count button not found in processing building.")
             self.press_back_button()
             sleep(2)
@@ -296,10 +351,11 @@ class HomesteadHelperMixin(AFKJourneyBase):
 
         if self.game_find_template_match(
             template=self.STAR_DAILY_REWARDS_TEMPLATE,
-            crop_regions=CropRegions(bottom="50%", right="70%"),
         ):
             logging.info("No rewards to claim.")
-            self.press_back_button()
+            # "No rewards" popup cannot be dismissed with back button;
+            # must tap the bottom-center "tap to exit" area.
+            self.tap(self.POPUP_DISMISS_POINT)
             sleep(1)
             return
 
@@ -421,34 +477,11 @@ class HomesteadHelperMixin(AFKJourneyBase):
             if self.game_find_template_match(
                 template=self.INSUFFICIENT_RESOURCES_TEMPLATE,
             ):
-                actual_crafted = i * multiplier
-                SummaryGenerator.increment(
-                    "Homestead Orders Helper", "Items Crafted", actual_crafted
+                return self._handle_mid_craft_insufficient(
+                    crafted_so_far=i * multiplier,
+                    harvest_used=harvest_used,
+                    processing_used=processing_used,
                 )
-
-                # Count > arrows: 2 = harvest + building, 1 = building only.
-                arrows = self.find_all_template_matches(
-                    template=self.NAVIGATE_TO_CRAFTING_TEMPLATE,
-                )
-                arrow_count = len(arrows) if arrows else 0
-
-                if arrow_count >= 2 and not harvest_used:
-                    logging.info("Raw materials insufficient; harvesting...")
-                    self._harvest_raw_materials()
-                    return actual_crafted, "harvest"
-
-                if not processing_used:
-                    logging.info(
-                        "Processed materials insufficient; "
-                        "navigating to processing building..."
-                    )
-                    self._produce_at_processing_building()
-                    return actual_crafted, "processing"
-
-                logging.info(
-                    "Insufficient resources; harvest and processing already used."
-                )
-                return actual_crafted, None
 
             if not self._wait_for_crafting_ready():
                 logging.warning("Crafting blocked (e.g. stamina depleted); stopping.")
@@ -459,6 +492,44 @@ class HomesteadHelperMixin(AFKJourneyBase):
             "Homestead Orders Helper", "Items Crafted", actual_crafted
         )
         return actual_crafted, None
+
+    def _handle_mid_craft_insufficient(
+        self,
+        *,
+        crafted_so_far: int,
+        harvest_used: bool,
+        processing_used: bool,
+    ) -> tuple[int, str | None]:
+        """Handle insufficient-resources popup during crafting.
+
+        Returns:
+            tuple[int, str | None]: (items crafted, action taken).
+            Action is "harvest", "processing", or None if blocked.
+        """
+        SummaryGenerator.increment(
+            "Homestead Orders Helper", "Items Crafted", crafted_so_far
+        )
+
+        # Count > arrows: 2 = harvest + building, 1 = building only.
+        arrows = self.find_all_template_matches(
+            template=self.NAVIGATE_TO_CRAFTING_TEMPLATE,
+        )
+        arrow_count = len(arrows) if arrows else 0
+
+        if arrow_count >= self.MIN_ARROWS_FOR_HARVEST and not harvest_used:
+            logging.info("Raw materials insufficient; harvesting...")
+            self._harvest_raw_materials()
+            return crafted_so_far, "harvest"
+
+        if not processing_used:
+            logging.info(
+                "Processed materials insufficient; navigating to processing building..."
+            )
+            self._produce_at_processing_building()
+            return crafted_so_far, "processing"
+
+        logging.info("Insufficient resources; harvest and processing already used.")
+        return crafted_so_far, None
 
     def _wait_for_crafting_ready(self, max_attempts: int = 10) -> bool:
         """Wait for crafting animation to complete.
