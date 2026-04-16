@@ -439,7 +439,12 @@ class HomesteadHelperMixin(AFKJourneyBase):
             tuple[int, str | None]: (items crafted, action taken).
             Action is "harvest", "processing", or None.
         """
-        ocr = TesseractBackend(config=TesseractConfig(psm=PSM.SINGLE_LINE))
+        ocr = TesseractBackend(
+            config=TesseractConfig(
+                psm=PSM.SINGLE_LINE,
+                char_whitelist="0123456789",
+            )
+        )
 
         stock_count, request_count = self._get_crafting_counts(ocr)
         if stock_count is None or request_count is None:
