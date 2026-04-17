@@ -651,8 +651,13 @@ class HomesteadHelperMixin(AFKJourneyBase):
         if crop.size == 0:
             return None
         gray = Color.to_grayscale(crop, ColorFormat.BGR)
+        # Upscale 3x before thresholding — Tesseract otherwise reads
+        # thin "1"s as "l" or "u" at the native crop size.
+        h, w = gray.shape
+        gray = cv2.resize(gray, (w * 3, h * 3), interpolation=cv2.INTER_CUBIC)
+        # Invert so digits become black on white (Tesseract expects this).
         _, thresholded = cv2.threshold(
-            gray, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU
+            gray, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU
         )
         text = ocr.extract_text(thresholded)
         digits = re.findall(r"\d+", text)
