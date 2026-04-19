@@ -449,11 +449,17 @@ class HomesteadHelperMixin(AFKJourneyBase):
         stock_count, request_count = self._get_crafting_counts(ocr)
         if stock_count is None or request_count is None:
             logging.warning(
-                "OCR failed for crafting counts (stock=%s, request=%s); skipping.",
+                "OCR failed for crafting counts (stock=%s, request=%s); "
+                "falling back to a single x%d craft.",
                 stock_count,
                 request_count,
+                multiplier,
             )
-            return 0, None
+            return self._single_craft_fallback(
+                multiplier=multiplier,
+                harvest_used=harvest_used,
+                processing_used=processing_used,
+            )
 
         needed = request_count - stock_count
         if needed <= 0:
@@ -497,6 +503,39 @@ class HomesteadHelperMixin(AFKJourneyBase):
             "Homestead Orders Helper", "Items Crafted", actual_crafted
         )
         return actual_crafted, None
+
+    def _single_craft_fallback(
+        self,
+        *,
+        multiplier: int,
+        harvest_used: bool,
+        processing_used: bool,
+    ) -> tuple[int, str | None]:
+        """Fallback when OCR cannot read stock/request counts.
+
+        A single x10 craft usually produces enough items to fulfill the order,
+        so performing one craft tap is safer than skipping the order.
+        """
+        self.tap(self.CRAFT_ITEM_POINT)
+        sleep(2)
+
+        if self.game_find_template_match(
+            template=self.INSUFFICIENT_RESOURCES_TEMPLATE,
+        ):
+            return self._handle_mid_craft_insufficient(
+                crafted_so_far=0,
+                harvest_used=harvest_used,
+                processing_used=processing_used,
+            )
+
+        if not self._wait_for_crafting_ready():
+            logging.warning("Crafting blocked (e.g. stamina depleted); stopping.")
+            return 0, None
+
+        SummaryGenerator.increment(
+            "Homestead Orders Helper", "Items Crafted", multiplier
+        )
+        return multiplier, None
 
     def _handle_mid_craft_insufficient(
         self,
