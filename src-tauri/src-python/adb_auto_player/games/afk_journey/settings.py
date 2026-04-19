@@ -131,6 +131,9 @@ class DailiesSettings(BaseModel):
     raise_affinity: bool = Field(
         default=True, alias="Collect Affinity", title="Collect Affinity"
     )
+    level_up_heroes: bool = Field(
+        default=True, alias="Level Up All Heroes", title="Level Up All Heroes"
+    )
     guild_supremacy: bool = Field(
         default=True, alias="Run Guild Supremacy", title="Run Guild Supremacy"
     )
