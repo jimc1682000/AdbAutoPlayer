@@ -1,6 +1,7 @@
 """Dailies Mixin."""
 
 import logging
+from collections.abc import Callable
 from time import sleep
 
 from adb_auto_player.decorators import register_command, register_custom_routine_choice
@@ -15,6 +16,7 @@ from adb_auto_player.models.decorators import GUIMetadata
 from adb_auto_player.models.geometry import Point
 from adb_auto_player.models.image_manipulation import CropRegions
 
+from ..custom_routine.level_up_all import LevelUpAllHeroes
 from .duras_trials import DurasTrialsMixin
 from .guild_supremacy import GuildSupremacyMixin
 from .legend_trial import SeasonLegendTrial
@@ -43,34 +45,68 @@ class DailiesMixin(AFKJourneyBase):
     def run_dailies(self) -> None:
         """Complete daily chores."""
         self.start_up(device_streaming=False)
-        do_arena: bool = self.settings.dailies.arena_battle
+        s = self.settings.dailies
 
-        self.claim_daily_rewards()
-        self.buy_emporium()
-        self.single_pull()
-        DreamRealmMixin().run_dream_realm(daily=True)
-        ArenaMixin().run_arena() if do_arena else logging.info("Arena battle disabled.")
-        self.claim_hamburger()
-        if self.settings.dailies.raise_affinity:
-            self.raise_hero_affinity()
-        else:
-            logging.info("Affinity farming disabled.")
-        self.swap_essences()
-        if self.settings.dailies.guild_supremacy:
-            GuildSupremacyMixin().run_guild_supremacy()  # type: ignore[abstract]
-        else:
-            logging.info("Guild Supremacy disabled.")
-        if self.settings.dailies.duras_trials:
-            DurasTrialsMixin().push_duras_trials()
-        else:
-            logging.info("Dura's Trials disabled.")
-        if self.settings.legend_trials.towers:
-            SeasonLegendTrial().push_legend_trials()
-        AFKStagesMixin().push_afk_stages(season=True)
-        if self.settings.dailies.homestead:
-            HomesteadHelperMixin().run_homestead_orders()  # type: ignore[abstract]
-        else:
-            logging.info("Homestead Orders Helper disabled.")
+        steps: list[tuple[str, bool, Callable[[], None]]] = [
+            ("Claim Daily Rewards", True, self.claim_daily_rewards),
+            ("Buy Emporium", True, self.buy_emporium),
+            ("Single Pull", True, self.single_pull),
+            (
+                "Dream Realm",
+                True,
+                lambda: DreamRealmMixin().run_dream_realm(daily=True),
+            ),
+            ("Arena", s.arena_battle, lambda: ArenaMixin().run_arena()),
+            ("Claim Hamburger", True, self.claim_hamburger),
+            ("Raise Affinity", s.raise_affinity, self.raise_hero_affinity),
+            ("Swap Essences", True, self.swap_essences),
+            (
+                "Level Up All Heroes",
+                s.level_up_heroes,
+                lambda: LevelUpAllHeroes()._level_up_all_heroes(),  # type: ignore[abstract]
+            ),
+            (
+                "Guild Supremacy",
+                s.guild_supremacy,
+                lambda: GuildSupremacyMixin().run_guild_supremacy(),  # type: ignore[abstract]
+            ),
+            (
+                "Dura's Trials",
+                s.duras_trials,
+                lambda: DurasTrialsMixin().push_duras_trials(),
+            ),
+            (
+                "Legend Trial",
+                bool(self.settings.legend_trials.towers),
+                lambda: SeasonLegendTrial().push_legend_trials(),
+            ),
+            (
+                "Season AFK Stages",
+                True,
+                lambda: AFKStagesMixin().push_afk_stages(season=True),
+            ),
+            (
+                "Homestead Orders",
+                s.homestead,
+                lambda: HomesteadHelperMixin().run_homestead_orders(),  # type: ignore[abstract]
+            ),
+        ]
+
+        for name, enabled, fn in steps:
+            if not enabled:
+                logging.info(f"{name} disabled.")
+                continue
+            self._run_step(name, fn)
+
+    @staticmethod
+    def _run_step(name: str, fn: Callable[[], None]) -> None:
+        """Run a dailies sub-task, isolating failures so remaining steps still run."""
+        try:
+            fn()
+        except Exception as e:
+            logging.error(
+                f"Dailies step '{name}' failed, continuing: {e}", exc_info=True
+            )
 
     ############################# Daily Rewards ##############################
 
