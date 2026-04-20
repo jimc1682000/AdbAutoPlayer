@@ -55,6 +55,7 @@ class HomesteadHelperMixin(AFKJourneyBase):
 
     # Loop control.
     MAX_CRAFTING_FAILURES = 2
+    MAX_OCR_FALLBACKS = 30
     # Two "> arrows" on the insufficient-resources popup means raw materials
     # are missing (harvest path); one arrow means only processed materials
     # are missing (processing building path).
@@ -107,57 +108,81 @@ class HomesteadHelperMixin(AFKJourneyBase):
         Returns:
             Total number of items crafted.
         """
-        crafted_total = 0
-        harvest_used = False
-        processing_used = False
-        crafting_failures = 0
+        state: dict[str, int | bool] = {
+            "crafted_total": 0,
+            "harvest_used": False,
+            "processing_used": False,
+            "crafting_failures": 0,
+            "ocr_fallback_count": 0,
+        }
 
-        while crafting_failures < self.MAX_CRAFTING_FAILURES:
+        while state["crafting_failures"] < self.MAX_CRAFTING_FAILURES:
+            if state["ocr_fallback_count"] >= self.MAX_OCR_FALLBACKS:
+                logging.warning(
+                    "OCR fallback used %d times consecutively; stopping.",
+                    state["ocr_fallback_count"],
+                )
+                break
             if not self._ensure_has_request():
                 logging.info("No more requests.")
                 break
-
-            self.tap(self.QUICK_SELECT_POINT)
-            sleep(2)
-
-            crafted, action, should_stop = self._process_single_order(
-                harvest_used=harvest_used,
-                processing_used=processing_used,
-            )
-            if should_stop:
+            if not self._run_one_order(state):
                 break
 
-            if action == "delivered":
-                crafting_failures = 0
-                # Reset per-order flag; different orders may need different
-                # processing buildings (kitchen / forge / alchemy workshop).
-                # harvest_used stays True — harvest all is once per run.
-                processing_used = False
-                continue
-
-            if action == "harvest":
-                harvest_used = True
-            elif action == "processing":
-                processing_used = True
-
-            if action is not None:
-                # Already on homestead main screen after harvest/processing.
-                if not self._enter_requests_page():
-                    logging.error("Failed to re-enter Requests page.")
-                    break
-                continue
-
-            # Regular crafting completed (or failed with crafted == 0).
-            crafting_failures = 0 if crafted > 0 else crafting_failures + 1
-            crafted_total += crafted
-            self.navigate_to_homestead()
-            if not self._enter_requests_page():
-                logging.error("Failed to re-enter Requests page.")
-                break
-
-        if crafting_failures >= self.MAX_CRAFTING_FAILURES:
+        if state["crafting_failures"] >= self.MAX_CRAFTING_FAILURES:
             logging.warning("Crafting failed twice in a row; stopping.")
-        return crafted_total
+        return int(state["crafted_total"])
+
+    def _run_one_order(self, state: dict) -> bool:
+        """Run one order iteration and update state.
+
+        Returns False when the outer loop should terminate.
+        """
+        self.tap(self.QUICK_SELECT_POINT)
+        sleep(2)
+
+        crafted, action, should_stop = self._process_single_order(
+            harvest_used=bool(state["harvest_used"]),
+            processing_used=bool(state["processing_used"]),
+        )
+        if should_stop:
+            return False
+        return self._apply_order_result(state, crafted, action)
+
+    def _apply_order_result(
+        self, state: dict, crafted: int, action: str | None
+    ) -> bool:
+        """Apply the result of a single order; returns False to break outer loop."""
+        if action == "delivered":
+            state["crafting_failures"] = 0
+            state["ocr_fallback_count"] = 0
+            # Reset per-order flag; different orders may need different
+            # processing buildings (kitchen / forge / alchemy workshop).
+            # harvest_used stays True — harvest all is once per run.
+            state["processing_used"] = False
+            return True
+
+        if action == "harvest":
+            state["harvest_used"] = True
+        elif action == "processing":
+            state["processing_used"] = True
+        elif action == "ocr_fallback":
+            state["ocr_fallback_count"] += 1
+            state["crafted_total"] += crafted
+        else:
+            state["crafting_failures"] = (
+                0 if crafted > 0 else state["crafting_failures"] + 1
+            )
+            if crafted > 0:
+                state["ocr_fallback_count"] = 0
+            state["crafted_total"] += crafted
+
+        if action not in ("harvest", "processing"):
+            self.navigate_to_homestead()
+        if not self._enter_requests_page():
+            logging.error("Failed to re-enter Requests page.")
+            return False
+        return True
 
     def _ensure_has_request(self) -> bool:
         """Ensure we're on the Requests page with an active request."""
@@ -441,7 +466,7 @@ class HomesteadHelperMixin(AFKJourneyBase):
         """
         ocr = TesseractBackend(
             config=TesseractConfig(
-                psm=PSM.SINGLE_LINE,
+                psm=PSM.SINGLE_WORD,
                 char_whitelist="0123456789",
             )
         )
@@ -535,7 +560,7 @@ class HomesteadHelperMixin(AFKJourneyBase):
         SummaryGenerator.increment(
             "Homestead Orders Helper", "Items Crafted", multiplier
         )
-        return multiplier, None
+        return multiplier, "ocr_fallback"
 
     def _handle_mid_craft_insufficient(
         self,
