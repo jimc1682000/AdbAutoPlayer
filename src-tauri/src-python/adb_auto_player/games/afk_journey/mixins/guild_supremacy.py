@@ -26,6 +26,7 @@ class GuildSupremacyMixin(AFKJourneyBase):
     YESTERDAY_CONTRIBUTION_TEMPLATE = "guild_supremacy/yesterday_contribution.png"
     BATTLE_ENDED_TEMPLATE = "guild_supremacy/battle_ended.png"
     BATTLE_COUNT_ZERO_TEMPLATE = "guild_supremacy/battle_count_zero.png"
+    COLLECTION_OBTAINED_TEMPLATE = "guild_supremacy/collection_obtained.png"
 
     @register_command(
         name="GuildSupremacy",
@@ -41,6 +42,8 @@ class GuildSupremacyMixin(AFKJourneyBase):
         if not self._enter_guild_supremacy():
             return
         self._battle()
+        # Battle may unlock new progress rewards.
+        self._claim_progress_rewards()
         logging.info("Guild Supremacy finished.")
 
     def _enter_guild_supremacy(self) -> bool:
@@ -54,10 +57,11 @@ class GuildSupremacyMixin(AFKJourneyBase):
         if not self._navigate_to_guild_supremacy_boss():
             return False
 
-        # Wait for either the contribution popup or the boss screen.
+        # Wait for either the contribution popup, boss screen, or season end.
         try:
             result = self.wait_for_any_template(
                 templates=[
+                    self.COLLECTION_OBTAINED_TEMPLATE,
                     self.YESTERDAY_CONTRIBUTION_TEMPLATE,
                     "battle/battle.png",
                     self.REINFORCE_SEAL_TEMPLATE,
@@ -65,15 +69,28 @@ class GuildSupremacyMixin(AFKJourneyBase):
                 ],
                 timeout=10,
             )
+            if result.template == self.COLLECTION_OBTAINED_TEMPLATE:
+                logging.info("Guild Supremacy season ended. Dismissing.")
+                self.press_back_button()  # Collection Obtained → guild map
+                sleep(2)
+                self.press_back_button()  # guild map → world
+                sleep(2)
+                return False
             if result.template == self.YESTERDAY_CONTRIBUTION_TEMPLATE:
                 logging.debug("Dismissing Yesterday's Contribution popup.")
-                self.press_back_button()
+                self.press_back_button()  # popup → guild map
                 sleep(2)
+                self.press_back_button()  # guild map → world
+                sleep(2)
+                # Re-navigate from world to boss screen.
+                if not self._navigate_to_guild_supremacy_boss():
+                    return False
         except GameTimeoutError:
             pass
 
         # May have landed on guild map instead of boss screen.
-        self._tap_hand_if_stuck()
+        if not self._tap_hand_if_stuck():
+            return False
 
         if not self._is_seal_reinforced():
             return False
@@ -109,13 +126,43 @@ class GuildSupremacyMixin(AFKJourneyBase):
         sleep(3)
         return True
 
-    def _tap_hand_if_stuck(self) -> None:
-        """Tap the hand icon if stuck on guild map instead of boss screen."""
+    def _tap_hand_if_stuck(self) -> bool:
+        """Tap the hand icon if stuck on guild map instead of boss screen.
+
+        Returns:
+            True if on boss screen (or no hand found), False if stuck on map.
+        """
         hand = self.game_find_template_match(self.HAND_TEMPLATE)
-        if hand:
-            logging.debug("Stuck on guild map, tapping hand icon...")
-            self.tap(hand)
-            sleep(3)
+        if not hand:
+            return True
+
+        logging.debug("Stuck on guild map, tapping hand icon...")
+        self.tap(hand)
+        sleep(3)
+
+        # Dismiss any stage-clear popup that may appear after tapping hand.
+        if not self.handle_popup_messages():
+            tap_to_close = self.game_find_template_match("tap_to_close.png")
+            if tap_to_close:
+                self.tap(tap_to_close)
+                sleep(2)
+
+        # Verify we reached the boss screen.
+        try:
+            self.wait_for_any_template(
+                templates=[
+                    "battle/battle.png",
+                    self.REINFORCE_SEAL_TEMPLATE,
+                    self.CLAIM_TEMPLATE,
+                ],
+                timeout=5,
+            )
+            return True
+        except GameTimeoutError:
+            logging.info("Could not reach boss screen, season may have ended.")
+            self.press_back_button()
+            sleep(2)
+            return False
 
     def _is_seal_reinforced(self) -> bool:
         """Check if the seal has been reinforced.
@@ -158,10 +205,10 @@ class GuildSupremacyMixin(AFKJourneyBase):
         self.tap(rankings)
         sleep(2)
         self._dismiss_popup()
+        sleep(3)
 
         # Return from rankings screen to boss screen.
         self.press_back_button()
-        sleep(2)
 
     def _dismiss_popup(self) -> None:
         """Dismiss a popup via tap_to_close or tapping center."""

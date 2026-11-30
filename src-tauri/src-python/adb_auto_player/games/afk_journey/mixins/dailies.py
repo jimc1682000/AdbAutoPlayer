@@ -17,8 +17,8 @@ from adb_auto_player.models.image_manipulation import CropRegions
 
 from .duras_trials import DurasTrialsMixin
 from .guild_supremacy import GuildSupremacyMixin
-from .legend_trial import SeasonLegendTrial
 from .homestead_helper import HomesteadHelperMixin
+from .legend_trial import SeasonLegendTrial
 
 # from adb_auto_player.games.afk_journey.mixins import (
 #     AFKStagesMixin,
@@ -50,7 +50,6 @@ class DailiesMixin(AFKJourneyBase):
         self.single_pull()
         DreamRealmMixin().run_dream_realm(daily=True)
         ArenaMixin().run_arena() if do_arena else logging.info("Arena battle disabled.")
-        self.claim_hamburger()
         if self.settings.dailies.raise_affinity:
             self.raise_hero_affinity()
         else:
@@ -71,6 +70,7 @@ class DailiesMixin(AFKJourneyBase):
             HomesteadHelperMixin().run_homestead_orders()  # type: ignore[abstract]
         else:
             logging.info("Homestead Orders Helper disabled.")
+        self.claim_hamburger()
 
     ############################# Daily Rewards ##############################
 
@@ -440,7 +440,7 @@ class DailiesMixin(AFKJourneyBase):
                 timeout_message="No mail.",
             )
             self.tap(read_all)
-            sleep(1)
+            sleep(self.FAST_TIMEOUT)
             self.tap(Point(540, 1620))  # Close confirmation
             sleep(1)
         except GameTimeoutError as fail:

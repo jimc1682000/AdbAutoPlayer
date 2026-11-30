@@ -113,6 +113,8 @@ class DurasTrialsMixin(AFKJourneyBase):
 
     # Bright pixel ratio threshold: below this the count text is dimmed (0 tokens).
     SWEEP_COUNT_BRIGHT_THRESHOLD = 0.05
+    # Pixel intensity above which a grayscale pixel counts as "bright".
+    SWEEP_COUNT_BRIGHT_INTENSITY = 200
 
     def _read_sweep_count(self, sweep_button: TemplateMatchResult) -> int:
         """Read available sweep count from text below the Sweep button (e.g. '6/1').
@@ -143,7 +145,7 @@ class DurasTrialsMixin(AFKJourneyBase):
         gray = Color.to_grayscale(crop, ColorFormat.BGR)
 
         # Check brightness: 0 tokens shows dimmed text (low bright pixel ratio).
-        bright_ratio = np.sum(gray > 200) / gray.size
+        bright_ratio = np.sum(gray > self.SWEEP_COUNT_BRIGHT_INTENSITY) / gray.size
         if bright_ratio < self.SWEEP_COUNT_BRIGHT_THRESHOLD:
             logging.info("No sweep tokens available (bright_ratio=%.3f).", bright_ratio)
             return 0
@@ -159,16 +161,44 @@ class DurasTrialsMixin(AFKJourneyBase):
             )
         )
         text = ocr.extract_text(thresholded)
-        match = re.search(r"(\d+)/(\d+)", text.strip())
-        if match:
-            count = int(match.group(1))
-            logging.info("Sweep count: %s", text.strip())
+        result = self._parse_fraction(text)
+        if result is not None:
+            count = result[0]
+            if result[1] is not None:
+                logging.info("Sweep count: %s", text.strip())
+            else:
+                logging.info("Sweep count (partial OCR '%s'): %d", text.strip(), count)
             return count
 
         logging.warning(
             "Could not parse sweep count from '%s', defaulting to 1.", text.strip()
         )
         return 1
+
+    @staticmethod
+    def _parse_fraction(text: str) -> tuple[int, int | None] | None:
+        """Parse a fraction string like '6/1' from OCR text.
+
+        Handles partial OCR output such as '6/' or just '6'.
+
+        Args:
+            text: Raw OCR text.
+
+        Returns:
+            (numerator, denominator) if parsed; denominator is None for partial.
+            None if no number found.
+        """
+        raw = text.strip()
+
+        match = re.search(r"(\d+)/(\d+)", raw)
+        if match:
+            return int(match.group(1)), int(match.group(2))
+
+        match = re.search(r"(\d+)", raw)
+        if match:
+            return int(match.group(1)), None
+
+        return None
 
     def _dura_resolve_state(self) -> TemplateMatchResult:
         while True:
