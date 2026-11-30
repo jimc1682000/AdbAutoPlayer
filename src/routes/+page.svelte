@@ -115,12 +115,17 @@
     const activeTask = $profileStates[profile]?.active_task ?? null;
 
     if (gameMenu?.menu_options) {
+      const existingLabels = new Set(
+        menuButtons.map((btn) => btn.option.label),
+      );
       menuButtons.push(
-        ...gameMenu.menu_options.map((menuOption) => ({
-          callback: () => callStartTask(menuOption),
-          isProcessRunning: menuOption.label === activeTask,
-          option: menuOption,
-        })),
+        ...gameMenu.menu_options
+          .filter((menuOption) => !existingLabels.has(menuOption.label))
+          .map((menuOption) => ({
+            callback: () => callStartTask(menuOption),
+            isProcessRunning: menuOption.label === activeTask,
+            option: menuOption,
+          })),
       );
 
       if (gameMenu.settings_file) {
